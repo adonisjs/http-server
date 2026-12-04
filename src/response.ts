@@ -761,11 +761,18 @@ export class HttpResponse extends Macroable {
    * ```ts
    * response.type('.json') // Content-Type: application/json
    * response.type('html', 'utf-8') // Content-Type: text/html; charset=utf-8
+   * response.type('unknown') // Content-Type: application/octet-stream
    * ```
    */
   type(type: string, charset?: string): this {
     type = charset ? `${type}; charset=${charset}` : type
-    this.header('Content-Type', mime.contentType(type))
+
+    /**
+     * The lookup returns false for an unknown or empty extension.
+     * Fall back to a binary type, so that the header never has
+     * an invalid value
+     */
+    this.header('Content-Type', mime.contentType(type) || 'application/octet-stream')
 
     return this
   }

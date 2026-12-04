@@ -1147,6 +1147,39 @@ test.group('Response', (group) => {
     assert.equal(text, 'done')
   })
 
+  test('fall back to octet-stream for an unknown response type', async () => {
+    const { url } = await httpServer.create((req, res) => {
+      const response = new HttpResponseFactory().merge({ req, res, encryption, router }).create()
+      response.type('').send('done')
+      response.finish()
+    })
+
+    await supertest(url).get('/').expect(200).expect('content-type', 'application/octet-stream')
+  })
+
+  test('download file with no extension as octet-stream', async ({ assert }) => {
+    await fsExtra.outputFile(join(BASE_PATH, 'hello'), '<script>alert(1)</script>')
+
+    const { url } = await httpServer.create((req, res) => {
+      const response = new HttpResponseFactory().merge({ req, res, encryption, router }).create()
+      response.download(join(BASE_PATH, 'hello'))
+      response.finish()
+    })
+
+    const { body } = await supertest(url)
+      .get('/')
+      .buffer(true)
+      .parse((r, callback) => {
+        let data = ''
+        r.on('data', (chunk) => (data += chunk))
+        r.on('end', () => callback(null, data))
+      })
+      .expect(200)
+      .expect('content-type', 'application/octet-stream')
+
+    assert.equal(body, '<script>alert(1)</script>')
+  })
+
   test('set signed cookie', async ({ assert }) => {
     const { url } = await httpServer.create((req, res) => {
       const response = new HttpResponseFactory().merge({ req, res, encryption, router }).create()
