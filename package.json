@@ -98,7 +98,7 @@
     "@poppinss/macroable": "^1.1.2",
     "@poppinss/matchit": "^3.2.0",
     "@poppinss/middleware": "^3.2.7",
-    "@poppinss/qs": "^6.15.0",
+    "@poppinss/qs": "^6.16.0",
     "@poppinss/types": "^1.2.1",
     "@poppinss/utils": "^7.1.2",
     "@sindresorhus/is": "^8.1.0",
