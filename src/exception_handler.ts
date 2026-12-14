@@ -396,7 +396,7 @@ export class ExceptionHandler extends Macroable {
     }
 
     if (typeof httpError.report === 'function') {
-      httpError.report(httpError, ctx)
+      await httpError.report(httpError, ctx)
       return
     }
 
