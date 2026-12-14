@@ -548,6 +548,35 @@ test.group('Exception handler | report', () => {
     assert.equal(parsedLogs[0].level, 50)
   })
 
+  test('wait for an asynchronous error report', async ({ assert }) => {
+    let finishReport!: () => void
+    const reportIsPending = new Promise<void>((resolve) => {
+      finishReport = resolve
+    })
+
+    class MyError extends Exception {
+      async report() {
+        await reportIsPending
+      }
+    }
+
+    const exceptionHandler = new ExceptionHandler()
+    const ctx = new HttpContextFactory().create()
+    const reporting = exceptionHandler.report(new MyError('Something went wrong'), ctx)
+    let finished = false
+    void reporting.then(() => {
+      finished = true
+    })
+
+    await new Promise((resolve) => setImmediate(resolve))
+    try {
+      assert.isFalse(finished)
+    } finally {
+      finishReport()
+      await reporting
+    }
+  })
+
   test('ignore error codes when reporting error', async ({ assert }) => {
     class AppExceptionHandler extends ExceptionHandler {
       protected ignoreCodes: string[] = ['E_CUSTOM_ERROR']
