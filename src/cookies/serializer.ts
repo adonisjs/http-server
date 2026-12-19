@@ -68,7 +68,14 @@ export class CookieSerializer {
       return null
     }
 
-    return serializeCookie(key, packedValue, options)
+    /**
+     * "encode" and "stringify" are flags for this method. Do not pass them on, since
+     * cookie-es reads "encode" as the function that encodes the cookie value.
+     */
+    const cookieOptions = { ...options }
+    delete cookieOptions.encode
+    delete cookieOptions.stringify
+    return serializeCookie(key, packedValue, cookieOptions)
   }
 
   /**

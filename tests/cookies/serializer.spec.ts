@@ -67,6 +67,19 @@ test.group('Cookie | serialize', () => {
     assert.isNull(serializer.encode('username', undefined, { encode: false }))
   })
 
+  test('serialize and stringify cookie when encode or stringify is true', ({ assert }) => {
+    const serializer = new CookieSerializer(encryption)
+
+    for (const options of [{ encode: true }, { stringify: true }]) {
+      const serialized = serializer.encode('username', 'virk', options)
+      assert.isNotNull(serialized)
+
+      const [key, value] = serialized!.split('=')
+      assert.equal(key, 'username')
+      assert.equal(base64.urlDecode(value), '{"message":"virk"}')
+    }
+  })
+
   test('set cookie domain', ({ assert }) => {
     const serializer = new CookieSerializer(encryption)
     const serialized = serializer.encode('username', 'virk', { domain: 'adonisjs.com' })
