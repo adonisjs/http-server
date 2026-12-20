@@ -704,6 +704,33 @@ test.group('Request', () => {
     assert.equal(body.ip, '10.10.10.10')
   })
 
+  test('keeps forwarded headers isolated across proxy trust policies', ({ assert }) => {
+    const makeRequest = (trustProxy: boolean) => {
+      const request = new HttpRequestFactory()
+        .merge({ config: defineConfig({ trustProxy }) })
+        .create()
+
+      Object.defineProperty(request.request.socket, 'remoteAddress', {
+        value: '192.0.2.42',
+      })
+      request.request.headers = {
+        'host': 'internal.example.test',
+        'x-forwarded-host': 'attacker.example.test',
+        'x-forwarded-proto': 'https',
+      }
+
+      return request
+    }
+
+    const trusted = makeRequest(true)
+    const untrusted = makeRequest(false)
+
+    assert.equal(trusted.host(), 'attacker.example.test')
+    assert.equal(trusted.protocol(), 'https')
+    assert.equal(untrusted.host(), 'internal.example.test')
+    assert.equal(untrusted.protocol(), 'http')
+  })
+
   test('trust no proxy when trustProxy is false', async ({ assert }) => {
     const { url } = await httpServer.create((req, res) => {
       req.headers['x-forwarded-for'] = '10.10.10.10'

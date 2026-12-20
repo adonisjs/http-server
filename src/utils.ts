@@ -16,7 +16,10 @@ import { BriskRoute } from './router/brisk.ts'
 import type { RouteJSON } from './types/route.ts'
 import { RouteResource } from './router/resource.ts'
 
-const proxyCache = new Cache({ max: 200 })
+const proxyCache = new WeakMap<
+  (addr: string, distance: number) => boolean,
+  Cache<string, boolean>
+>()
 
 /**
  * Makes input string consistent by having only the starting slash.
@@ -106,12 +109,18 @@ export function trustProxy(
   remoteAddress: string,
   proxyFn: (addr: string, distance: number) => boolean
 ): boolean {
-  if (proxyCache.has(remoteAddress)) {
-    return proxyCache.get(remoteAddress) as boolean
+  let cache = proxyCache.get(proxyFn)
+  if (!cache) {
+    cache = new Cache({ max: 200 })
+    proxyCache.set(proxyFn, cache)
+  }
+
+  if (cache.has(remoteAddress)) {
+    return cache.get(remoteAddress) as boolean
   }
 
   const result = proxyFn(remoteAddress, 0)
-  proxyCache.set(remoteAddress, result)
+  cache.set(remoteAddress, result)
   return result
 }
 
