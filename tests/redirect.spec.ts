@@ -196,6 +196,39 @@ test.group('Redirect', () => {
     assert.equal(header.location, `${url}/foo`)
   })
 
+  test('redirect back falls back when decoding the referrer changes its origin', async ({
+    assert,
+  }) => {
+    const { url } = await httpServer.create((req, res) => {
+      const response = new HttpResponseFactory().merge({ req, res, encryption, router }).create()
+
+      response.redirect().back('/fallback')
+      response.finish()
+    })
+
+    for (const referer of ['/%5cevil.example.com', '/%5Cevil.example.com']) {
+      const { header } = await supertest(url).get('/').set('referer', referer)
+      assert.equal(header.location, '/fallback')
+    }
+
+    const { header } = await supertest(url).get('/').set('referer', '/foo/bar')
+    assert.equal(header.location, '/foo/bar')
+  })
+
+  test('redirect back validates a custom previous URL after decoding', async ({ assert }) => {
+    const { url } = await httpServer.create((req, res) => {
+      const response = new HttpResponseFactory().merge({ req, res, encryption, router }).create()
+      const redirect = response.redirect()
+      redirect.getPreviousUrl = () => '/%5cevil.example.com'
+
+      redirect.back('/fallback')
+      response.finish()
+    })
+
+    const { header } = await supertest(url).get('/')
+    assert.equal(header.location, '/fallback')
+  })
+
   test('redirect back to referrer with existing query string', async ({ assert }) => {
     const { url } = await httpServer.create((req, res) => {
       const response = new HttpResponseFactory().merge({ req, res, encryption, router }).create()

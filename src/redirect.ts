@@ -279,7 +279,21 @@ export class Redirect extends Macroable {
     let query: Record<string, any> = {}
 
     const previousUrl = this.getPreviousUrl(fallback)
-    const url = safeDecodeURI(previousUrl, false)
+    let url = safeDecodeURI(previousUrl, false)
+
+    /**
+     * Decoding can turn an encoded backslash into an authority separator.
+     * Ensure the URL still resolves to the same origin before using it as
+     * a redirect destination.
+     */
+    try {
+      const baseUrl = 'http://localhost'
+      if (new URL(previousUrl, baseUrl).origin !== new URL(url.pathname, baseUrl).origin) {
+        url = safeDecodeURI(fallback, false)
+      }
+    } catch {
+      url = safeDecodeURI(fallback, false)
+    }
 
     debug('previous url "%s"', previousUrl)
     debug('previous base url "%s"', url.pathname)
