@@ -62,6 +62,23 @@ export class ExceptionHandler extends Macroable {
   #expandedStatusPages?: Record<number, StatusPageRenderer>
 
   /**
+   * Invokes the report method of a self-reporting exception and logs
+   * the error raised by it. Both synchronous errors and rejected
+   * promises are logged, so that a failing report never prevents
+   * handling the original exception
+   *
+   * @param error - HTTP error with its own report method
+   * @param ctx - HTTP context for the request
+   */
+  async #reportException(error: HttpError, ctx: HttpContext) {
+    try {
+      await error.report?.(error, ctx)
+    } catch (err) {
+      ctx.logger.error({ err }, 'Failed to report exception')
+    }
+  }
+
+  /**
    * Controls whether to include debug information in error responses
    * When enabled, errors include complete stack traces and detailed debugging info
    * Defaults to true in non-production environments
@@ -395,8 +412,12 @@ export class ExceptionHandler extends Macroable {
       return
     }
 
+    /**
+     * Self report exception. The response does not wait for the
+     * report to finish
+     */
     if (typeof httpError.report === 'function') {
-      await httpError.report(httpError, ctx)
+      void this.#reportException(httpError, ctx)
       return
     }
 

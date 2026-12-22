@@ -12,6 +12,8 @@ import supertest from 'supertest'
 import { Socket } from 'node:net'
 import { test } from '@japa/runner'
 import { Emitter } from '@adonisjs/events'
+import { Exception } from '@poppinss/utils/exception'
+import { LoggerFactory } from '@adonisjs/logger/factories'
 import type { NextFn } from '@poppinss/middleware/types'
 import { AppFactory } from '@adonisjs/application/factories'
 import { createServer, IncomingMessage, ServerResponse } from 'node:http'
@@ -25,6 +27,7 @@ import {
 import { Router } from '../src/router/main.ts'
 import { httpServer as httpServerFactory } from '../factories/http_server.ts'
 import { HttpContext } from '../src/http_context/main.ts'
+import { ExceptionHandler } from '../src/exception_handler.ts'
 import { ServerFactory } from '../factories/server_factory.ts'
 import { defineNamedMiddleware } from '../src/define_middleware.ts'
 import { type HttpRequestFinishedPayload, type HttpServerEvents } from '../src/types/server.ts'
@@ -1345,6 +1348,161 @@ test.group('Server | error handler', () => {
 
     await supertest(httpServer).get('/').expect(200)
     assert.deepEqual(events, ['report', 'handle'])
+  })
+
+  test('send the response while the exception report is pending', async ({ assert }) => {
+    const app = new AppFactory().create(BASE_URL, () => {})
+    const server = new ServerFactory().merge({ app }).create()
+    const httpServer = createServer(server.handle.bind(server))
+    await app.init()
+
+    let finishReport!: () => void
+    const reportIsPending = new Promise<void>((resolve) => {
+      finishReport = resolve
+    })
+
+    let reported = false
+
+    class TeapotException extends Exception {
+      static status = 418
+      async report() {
+        await reportIsPending
+        reported = true
+      }
+    }
+
+    class AppExceptionHandler extends ExceptionHandler {
+      protected debug = false
+    }
+
+    server.use([])
+    server.getRouter().get('/', async () => {
+      throw new TeapotException('Short and stout')
+    })
+    server.errorHandler(async () => {
+      return {
+        default: AppExceptionHandler,
+      }
+    })
+
+    await server.boot()
+
+    const { body } = await supertest(httpServer)
+      .get('/')
+      .set('accept', 'application/json')
+      .expect(418)
+    assert.deepEqual(body, { message: 'Short and stout' })
+    assert.isFalse(reported)
+
+    finishReport()
+    await reportIsPending
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.isTrue(reported)
+  })
+
+  test('send the original response when the exception report throws', async ({ assert }) => {
+    const logs: string[] = []
+    const logger = new LoggerFactory().pushLogsTo(logs).merge({ enabled: true }).create()
+    const app = new AppFactory().create(BASE_URL, () => {})
+    const server = new ServerFactory().merge({ app, logger }).create()
+    const httpServer = createServer(server.handle.bind(server))
+    await app.init()
+
+    class TeapotException extends Exception {
+      static status = 418
+      report() {
+        throw new Error('Reporter is down')
+      }
+    }
+
+    class AppExceptionHandler extends ExceptionHandler {
+      protected debug = false
+    }
+
+    server.use([])
+    server.getRouter().get('/', async () => {
+      throw new TeapotException('Short and stout')
+    })
+    server.errorHandler(async () => {
+      return {
+        default: AppExceptionHandler,
+      }
+    })
+
+    await server.boot()
+
+    const { body } = await supertest(httpServer)
+      .get('/')
+      .set('accept', 'application/json')
+      .expect(418)
+    assert.deepEqual(body, { message: 'Short and stout' })
+
+    const parsedLogs = logs.map((line) => {
+      const logLine = JSON.parse(line)
+      return { message: logLine.msg, level: logLine.level, err: logLine.err }
+    })
+
+    assert.lengthOf(parsedLogs, 1)
+    assert.equal(parsedLogs[0].message, 'Failed to report exception')
+    assert.equal(parsedLogs[0].level, 50)
+    assert.equal(parsedLogs[0].err.message, 'Reporter is down')
+  })
+
+  test('log the exception report rejection after the response finishes', async ({ assert }) => {
+    const logs: string[] = []
+    const logger = new LoggerFactory().pushLogsTo(logs).merge({ enabled: true }).create()
+    const app = new AppFactory().create(BASE_URL, () => {})
+    const server = new ServerFactory().merge({ app, logger }).create()
+    const httpServer = createServer(server.handle.bind(server))
+    await app.init()
+
+    let failReport!: (error: Error) => void
+    const reportIsPending = new Promise<void>((_, reject) => {
+      failReport = reject
+    })
+
+    class TeapotException extends Exception {
+      static status = 418
+      async report() {
+        await reportIsPending
+      }
+    }
+
+    class AppExceptionHandler extends ExceptionHandler {
+      protected debug = false
+    }
+
+    server.use([])
+    server.getRouter().get('/', async () => {
+      throw new TeapotException('Short and stout')
+    })
+    server.errorHandler(async () => {
+      return {
+        default: AppExceptionHandler,
+      }
+    })
+
+    await server.boot()
+
+    const { body } = await supertest(httpServer)
+      .get('/')
+      .set('accept', 'application/json')
+      .expect(418)
+    assert.deepEqual(body, { message: 'Short and stout' })
+    assert.lengthOf(logs, 0)
+
+    failReport(new Error('Reporter is down'))
+    await new Promise((resolve) => setImmediate(resolve))
+
+    const parsedLogs = logs.map((line) => {
+      const logLine = JSON.parse(line)
+      return { message: logLine.msg, level: logLine.level, err: logLine.err }
+    })
+
+    assert.lengthOf(parsedLogs, 1)
+    assert.equal(parsedLogs[0].message, 'Failed to report exception')
+    assert.equal(parsedLogs[0].level, 50)
+    assert.equal(parsedLogs[0].err.message, 'Reporter is down')
   })
 })
 
