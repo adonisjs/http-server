@@ -548,10 +548,70 @@ test.group('Exception handler | report', () => {
     assert.equal(parsedLogs[0].level, 50)
   })
 
-  test('wait for an asynchronous error report', async ({ assert }) => {
+  test('do not wait for an asynchronous error report', async ({ assert }) => {
     let finishReport!: () => void
     const reportIsPending = new Promise<void>((resolve) => {
       finishReport = resolve
+    })
+
+    const events: string[] = []
+
+    class MyError extends Exception {
+      async report() {
+        events.push('report started')
+        await reportIsPending
+        events.push('report finished')
+      }
+    }
+
+    const exceptionHandler = new ExceptionHandler()
+    const ctx = new HttpContextFactory().create()
+
+    await exceptionHandler.report(new MyError('Something went wrong'), ctx)
+    events.push('report resolved')
+
+    finishReport()
+    await reportIsPending
+    await new Promise((resolve) => setImmediate(resolve))
+
+    assert.deepEqual(events, ['report started', 'report resolved', 'report finished'])
+  })
+
+  test('log error raised synchronously by the error report method', async ({ assert }) => {
+    const logs: string[] = []
+    const logger = new LoggerFactory().pushLogsTo(logs).merge({ enabled: true }).create()
+    const exceptionHandler = new ExceptionHandler()
+    const ctx = new HttpContextFactory().merge({ logger }).create()
+
+    class MyError extends Exception {
+      report() {
+        throw new Error('Reporter is down')
+      }
+    }
+
+    await exceptionHandler.report(new MyError('Something went wrong'), ctx)
+    await new Promise((resolve) => setImmediate(resolve))
+
+    const parsedLogs = logs.map((line) => {
+      const logLine = JSON.parse(line)
+      return { message: logLine.msg, level: logLine.level, err: logLine.err }
+    })
+
+    assert.lengthOf(parsedLogs, 1)
+    assert.equal(parsedLogs[0].message, 'Failed to report exception')
+    assert.equal(parsedLogs[0].level, 50)
+    assert.equal(parsedLogs[0].err.message, 'Reporter is down')
+  })
+
+  test('log error raised asynchronously by the error report method', async ({ assert }) => {
+    const logs: string[] = []
+    const logger = new LoggerFactory().pushLogsTo(logs).merge({ enabled: true }).create()
+    const exceptionHandler = new ExceptionHandler()
+    const ctx = new HttpContextFactory().merge({ logger }).create()
+
+    let failReport!: (error: Error) => void
+    const reportIsPending = new Promise<void>((_, reject) => {
+      failReport = reject
     })
 
     class MyError extends Exception {
@@ -560,21 +620,43 @@ test.group('Exception handler | report', () => {
       }
     }
 
-    const exceptionHandler = new ExceptionHandler()
-    const ctx = new HttpContextFactory().create()
-    const reporting = exceptionHandler.report(new MyError('Something went wrong'), ctx)
-    let finished = false
-    void reporting.then(() => {
-      finished = true
+    await exceptionHandler.report(new MyError('Something went wrong'), ctx)
+    assert.lengthOf(logs, 0)
+
+    failReport(new Error('Reporter is down'))
+    await new Promise((resolve) => setImmediate(resolve))
+
+    const parsedLogs = logs.map((line) => {
+      const logLine = JSON.parse(line)
+      return { message: logLine.msg, level: logLine.level, err: logLine.err }
     })
 
-    await new Promise((resolve) => setImmediate(resolve))
-    try {
-      assert.isFalse(finished)
-    } finally {
-      finishReport()
-      await reporting
+    assert.lengthOf(parsedLogs, 1)
+    assert.equal(parsedLogs[0].message, 'Failed to report exception')
+    assert.equal(parsedLogs[0].level, 50)
+    assert.equal(parsedLogs[0].err.message, 'Reporter is down')
+  })
+
+  test('do not log when the asynchronous error report succeeds', async ({ assert }) => {
+    const logs: string[] = []
+    const logger = new LoggerFactory().pushLogsTo(logs).merge({ enabled: true }).create()
+    const exceptionHandler = new ExceptionHandler()
+    const ctx = new HttpContextFactory().merge({ logger }).create()
+
+    let reported = false
+
+    class MyError extends Exception {
+      async report() {
+        await new Promise((resolve) => setImmediate(resolve))
+        reported = true
+      }
     }
+
+    await exceptionHandler.report(new MyError('Something went wrong'), ctx)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    assert.isTrue(reported)
+    assert.lengthOf(logs, 0)
   })
 
   test('ignore error codes when reporting error', async ({ assert }) => {
