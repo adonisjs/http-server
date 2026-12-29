@@ -7,14 +7,19 @@
  * file that was distributed with this source code.
  */
 
+import { Socket } from 'node:net'
+import { IncomingMessage, ServerResponse } from 'node:http'
 import supertest from 'supertest'
 import { test } from '@japa/runner'
 import { AppFactory } from '@adonisjs/application/factories'
 import { EncryptionFactory } from '@boringnode/encryption/factories'
 
+import { HttpResponse } from '../src/response.ts'
+import { defineConfig } from '../src/define_config.ts'
 import { RouterFactory } from '../factories/router.ts'
 import { httpServer } from '../factories/http_server.ts'
 import { HttpResponseFactory } from '../factories/response.ts'
+import { QsParserFactory } from '../factories/qs_parser_factory.ts'
 import { HttpContextFactory } from '../factories/http_context.ts'
 
 const BASE_URL = new URL('./app/', import.meta.url)
@@ -118,6 +123,215 @@ test.group('Redirect', () => {
 
     const { header } = await supertest(url).get('/').redirects(1)
     assert.equal(header.location, '/foo?username=romain')
+  })
+
+  test('forward query strings without expanding comma separated values', ({ assert }) => {
+    const query = `${'k'.repeat(100)}=${','.repeat(99)}`
+    const response = new HttpResponseFactory().merge({ encryption, router }).create()
+    response.request.url = `/dashboard?${query}`
+
+    response.redirect().withQs().toPath('/login')
+
+    assert.equal(response.getHeader('location'), `/login?${query}`)
+    assert.equal(response.getBody(), `Redirecting to /login?${query}`)
+  })
+
+  test('forward previous URL query strings without expanding comma separated values', ({
+    assert,
+  }) => {
+    const query = `${'k'.repeat(100)}=${','.repeat(99)}`
+    const response = new HttpResponseFactory().merge({ encryption, router }).create()
+    const redirect = response.redirect().withQs()
+    redirect.getPreviousUrl = () => `/dashboard?${query}`
+
+    redirect.back()
+
+    assert.equal(response.getHeader('location'), `/dashboard?${query}`)
+    assert.equal(response.getBody(), `Redirecting to /dashboard?${query}`)
+  })
+
+  test('merge target query strings without expanding comma separated values', ({ assert }) => {
+    const query = `${'k'.repeat(100)}=${','.repeat(99)}`
+    const response = new HttpResponseFactory().merge({ encryption, router }).create()
+
+    response.redirect().withQs({ success: 1 }).toPath(`/login?${query}#form`)
+
+    assert.equal(response.getHeader('location'), `/login?${query}&success=1#form`)
+  })
+
+  test('merge raw query strings by decoded root keys and preserve untouched parameters', ({
+    assert,
+  }) => {
+    const response = new HttpResponseFactory().merge({ encryption, router }).create()
+    response.request.url =
+      '/dashboard?%70age=3&filter%5Bname%5D=old&tag=a&tag=b&ids=1,2&q=hello+world&flag'
+
+    response
+      .redirect()
+      .withQs()
+      .withQs({ filter: { active: true } })
+      .toPath('/login?page=2&filter[age]=30&sort=name#form')
+
+    assert.equal(
+      response.getHeader('location'),
+      '/login?%70age=3&filter%5Bactive%5D=true&sort=name&tag=a&tag=b&ids=1,2&q=hello+world&flag#form'
+    )
+  })
+
+  test('escape raw query hashes before merging custom parameters and a fragment', ({ assert }) => {
+    const response = new HttpResponseFactory().merge({ encryption, router }).create()
+    response.request.url = '/dashboard?value=hello#world'
+
+    response.redirect().withQs().withQs({ success: 1 }).toPath('/login#form')
+
+    assert.equal(response.getHeader('location'), '/login?value=hello%23world&success=1#form')
+  })
+
+  test('enforce qs parameterLimit when forwarding raw query strings', ({ assert }) => {
+    const req = new IncomingMessage(new Socket())
+    const res = new ServerResponse(req)
+    const qs = new QsParserFactory().merge({ parse: { parameterLimit: 5 } }).create()
+    const response = new HttpResponse(req, res, encryption, defineConfig({}), router, qs)
+    response.request.url = `/dashboard?${Array.from({ length: 10 }, (_, i) => `p${i}=1`).join('&')}`
+
+    response.redirect().withQs().toPath('/login')
+
+    assert.equal(response.getHeader('location'), '/login?p0=1&p1=1&p2=1&p3=1&p4=1')
+  })
+
+  test('preserve custom query string values and keys without reparsing them', ({ assert }) => {
+    const req1 = new IncomingMessage(new Socket())
+    const qsNoEncode = new QsParserFactory().merge({ stringify: { encode: false } }).create()
+    const response1 = new HttpResponse(
+      req1,
+      new ServerResponse(req1),
+      encryption,
+      defineConfig({}),
+      router,
+      qsNoEncode
+    )
+    response1.redirect().withQs({ msg: 'rock&roll' }).toPath('/login?roll=1')
+    assert.equal(response1.getHeader('location'), '/login?roll=1&msg=rock&roll')
+
+    const req2 = new IncomingMessage(new Socket())
+    const qsEncodeValuesOnly = new QsParserFactory()
+      .merge({ stringify: { encodeValuesOnly: true } })
+      .create()
+    const response2 = new HttpResponse(
+      req2,
+      new ServerResponse(req2),
+      encryption,
+      defineConfig({}),
+      router,
+      qsEncodeValuesOnly
+    )
+    response2.redirect().withQs({ 'a&b': '1' }).toPath('/login?b=keep')
+    assert.equal(response2.getHeader('location'), '/login?b=keep&a&b=1')
+
+    const response3 = new HttpResponseFactory().merge({ encryption, router }).create()
+    response3.redirect().withQs({ 'filter[active]': 'true' }).toPath('/login?filter[age]=30')
+    assert.equal(response3.getHeader('location'), '/login?filter[age]=30&filter%5Bactive%5D=true')
+
+    const response4 = new HttpResponseFactory().merge({ encryption, router }).create()
+    response4.redirect().withQs({ '[foo]': '1' }).toPath('/login?foo=keep')
+    assert.equal(response4.getHeader('location'), '/login?foo=keep&%5Bfoo%5D=1')
+  })
+
+  test('drop raw query parameters with prototype key segments and handle explicit overrides', ({
+    assert,
+  }) => {
+    const response0 = new HttpResponseFactory().merge({ encryption, router }).create()
+    response0.request.url =
+      '/dashboard?__proto__[polluted]=1&filter[__proto__]=evil&filter[toString]=evil&%74oString=1&keep=1'
+    response0.redirect().withQs().toPath('/login')
+    assert.equal(response0.getHeader('location'), '/login?keep=1')
+
+    const response1 = new HttpResponseFactory().merge({ encryption, router }).create()
+    response1.request.url = '/dashboard?filter[toString]=evil&filter[name]=old&keep=1'
+    response1
+      .redirect()
+      .withQs()
+      .withQs({ filter: { active: true } })
+      .toPath('/login')
+    assert.equal(response1.getHeader('location'), '/login?filter%5Bactive%5D=true&keep=1')
+
+    const response2 = new HttpResponseFactory().merge({ encryption, router }).create()
+    response2.request.url = '/dashboard?filter[__proto__]=evil&filter[name]=old&keep=1'
+    response2.redirect().withQs().withQs({ filter: undefined }).toPath('/login')
+    assert.equal(response2.getHeader('location'), '/login?keep=1')
+
+    const response3 = new HttpResponseFactory().merge({ encryption, router }).create()
+    response3.request.url = '/dashboard?%74oString=1&keep=1'
+    response3.redirect().withQs().withQs({ toString: '2' }).toPath('/login')
+    assert.equal(response3.getHeader('location'), '/login?keep=1&toString=2')
+
+    const response4 = new HttpResponseFactory().merge({ encryption, router }).create()
+    response4.redirect().withQs({ page: undefined }).toPath('/login?page=2&sort=name')
+    assert.equal(response4.getHeader('location'), '/login?sort=name')
+
+    const response5 = new HttpResponseFactory().merge({ encryption, router }).create()
+    response5.request.url = '/dashboard?__proto__=x&keep=1'
+    response5
+      .redirect()
+      .withQs()
+      .withQs({ ['__proto__']: undefined })
+      .toPath('/login')
+    assert.equal(response5.getHeader('location'), '/login?keep=1')
+
+    const response6 = new HttpResponseFactory().merge({ encryption, router }).create()
+    response6.request.url = '/dashboard?__proto__=x&keep=1'
+    response6.redirect().withQs().withQs('__proto__', 'safe').toPath('/login')
+    assert.equal(response6.getHeader('location'), '/login?keep=1&__proto__=safe')
+
+    const response7 = new HttpResponseFactory().merge({ encryption, router }).create()
+    response7.request.url = '/dashboard?__proto__=x&keep=1'
+    response7
+      .redirect()
+      .withQs('temp', '1')
+      .clearQs()
+      .withQs()
+      .withQs('__proto__', 'safe')
+      .toPath('/login')
+    assert.equal(response7.getHeader('location'), '/login?keep=1&__proto__=safe')
+  })
+
+  test('preserve anonymous array order and target pathnames when merging forwarded queries', ({
+    assert,
+  }) => {
+    const qs = new QsParserFactory().create()
+
+    const response1 = new HttpResponseFactory().merge({ encryption, router }).create()
+    response1.request.url = '/r?[]=a&[]=b'
+    response1.redirect().withQs().toPath('/p?1=old')
+    const location1 = response1.getHeader('location') as string
+    assert.deepEqual(qs.parse(location1.slice(location1.indexOf('?') + 1)), { 0: 'a', 1: 'b' })
+
+    const response2 = new HttpResponseFactory().merge({ encryption, router }).create()
+    response2.request.url = '/r?&&'
+    response2.redirect().withQs().toPath('/report%41?x=1#top')
+    assert.equal(response2.getHeader('location'), '/report%41?x=1#top')
+
+    const response3 = new HttpResponseFactory().merge({ encryption, router }).create()
+    response3.request.url = '/r?&&'
+    response3.redirect().withQs().toPath('/discount/50%?x=1#top')
+    assert.equal(response3.getHeader('location'), '/discount/50%25?x=1#top')
+  })
+
+  test('preserve malformed percent-encoded parameter roots after location encoding', ({
+    assert,
+  }) => {
+    const qs = new QsParserFactory().create()
+    const response = new HttpResponseFactory().merge({ encryption, router }).create()
+    response.request.url = '/dashboard?%70age[bad%]=1'
+
+    response.redirect().withQs().withQs({ page: 3 }).toPath('/login')
+
+    const location = response.getHeader('location') as string
+    assert.equal(location, '/login?%2570age[bad%25]=1&page=3')
+    assert.deepEqual(qs.parse(location.slice(location.indexOf('?') + 1)), {
+      '%70age': { 'bad%': '1' },
+      'page': '3',
+    })
   })
 
   test('redirect to given url with custom query string overwriting the forward rules', async ({

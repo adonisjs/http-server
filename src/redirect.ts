@@ -11,7 +11,7 @@ import type { IncomingMessage } from 'node:http'
 
 import debug from './debug.ts'
 import type { Qs } from './qs.ts'
-import { encodeUrl, getPreviousUrl, appendQueryString } from './helpers.ts'
+import { encodeUrl, getPreviousUrl } from './helpers.ts'
 import type { Router } from './router/main.ts'
 import type { HttpResponse } from './response.ts'
 import type { ResponseConfig } from './types/response.ts'
@@ -22,7 +22,7 @@ import type {
   GetRoutesForMethod,
   RouteBuilderArguments,
 } from './types/url_builder.ts'
-import { safeDecodeURI } from './utils.ts'
+import { mergeQueryStrings, safeDecodeURI } from './utils.ts'
 import Macroable from '@poppinss/macroable'
 import { RuntimeException } from '@poppinss/utils/exception'
 import type { HttpContext } from './http_context/main.ts'
@@ -75,7 +75,7 @@ export class Redirect extends Macroable {
   /**
    * Custom query string parameters to include in the redirect URL
    */
-  #queryString: Record<string, any> = {}
+  #queryString: Record<string, any> = Object.create(null)
 
   /**
    * Reference to the Node.js incoming HTTP request
@@ -124,17 +124,15 @@ export class Redirect extends Macroable {
   /**
    * Sends the redirect response by setting required headers and status code
    * @param url - Target URL for redirection
-   * @param query - Query string parameters to append
+   * @param query - Raw query string to forward
    */
-  #sendResponse(url: string, query: Record<string, any>) {
+  #sendResponse(url: string, query: string) {
     /**
      * Merge the new query string with the one the url may already
      * have. When there is no query string to add, the url stays as
      * it is.
      */
-    if (this.#qs.stringify(query)) {
-      url = appendQueryString(url, query, this.#qs)
-    }
+    url = mergeQueryStrings(url, this.#qs, query, this.#queryString)
 
     debug('redirecting to url "%s"', url)
 
@@ -180,7 +178,7 @@ export class Redirect extends Macroable {
    */
   clearQs(): this {
     this.#forwardQueryString = false
-    this.#queryString = {}
+    this.#queryString = Object.create(null)
     return this
   }
 
@@ -276,7 +274,7 @@ export class Redirect extends Macroable {
    * @param fallback - URL to redirect to when no valid previous URL is found
    */
   back(fallback: string = '/') {
-    let query: Record<string, any> = {}
+    let query = ''
 
     const previousUrl = this.getPreviousUrl(fallback)
     let url: ReturnType<typeof safeDecodeURI>
@@ -300,16 +298,11 @@ export class Redirect extends Macroable {
     debug('previous base url "%s"', url.pathname)
 
     /**
-     * Parse query string from the previous url
+     * Forward the query string from the previous url without parsing its values
      */
     if (this.#forwardQueryString) {
-      query = this.#qs.parse(url.query || '')
+      query = url.query || ''
     }
-
-    /**
-     * Append custom query string
-     */
-    Object.assign(query, this.#queryString)
 
     /**
      * Redirect
@@ -346,19 +339,14 @@ export class Redirect extends Macroable {
    * @param url - Target URL path for redirection
    */
   toPath(url: string) {
-    let query: Record<string, any> = {}
+    let query = ''
 
     /**
      * Extract query string from the current URL
      */
     if (this.#forwardQueryString) {
-      query = this.#qs.parse(safeDecodeURI(this.#request.url!, false).query || '')
+      query = safeDecodeURI(this.#request.url!, false).query || ''
     }
-
-    /**
-     * Assign custom query string
-     */
-    Object.assign(query, this.#queryString)
 
     /**
      * Redirect
