@@ -327,12 +327,17 @@ export class Redirect extends Macroable {
       : []
   ) {
     const [identifier, params, options] = args as any[]
-    if (options && options.qs) {
-      this.withQs(options.qs)
-      options.qs = undefined
+
+    /**
+     * The options must not be mutated, since the same object is used for every
+     * request when the redirect is defined using "router.on().redirect()"
+     */
+    const { qs, ...urlOptions } = options ?? {}
+    if (qs) {
+      this.withQs(qs)
     }
 
-    const url = (this.#router.urlBuilder.urlFor as any)(identifier, params, options)
+    const url = (this.#router.urlBuilder.urlFor as any)(identifier, params, urlOptions)
     return this.toPath(url)
   }
 
