@@ -962,6 +962,19 @@ test.group('Response', (group) => {
     await supertest(url).get('/').expect('Vary', 'Origin, Set-Cookie')
   })
 
+  test('merge vary fields with an existing header', async () => {
+    const { url } = await httpServer.create((req, res) => {
+      const response = new HttpResponseFactory().merge({ req, res, encryption, router }).create()
+      response.header('Vary', 'Accept')
+      response.vary('Origin')
+      response.append('Vary', 'Cookie')
+      response.vary('Accept-Language')
+      response.finish()
+    })
+
+    await supertest(url).get('/').expect('Vary', 'Accept, Origin, Cookie, Accept-Language')
+  })
+
   test('set status code to 204 when body is empty', async () => {
     const { url } = await httpServer.create((req, res) => {
       const response = new HttpResponseFactory().merge({ req, res, encryption, router }).create()

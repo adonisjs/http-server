@@ -784,6 +784,17 @@ export class HttpResponse extends Macroable {
    * @returns The Response instance for chaining
    */
   vary(field: string | string[]): this {
+    /**
+     * Headers set via "response.header" win over the headers of the Node.js
+     * response. Therefore, move an existing value there before we merge the
+     * new fields with it.
+     */
+    const existing = this.#headers['vary']
+    if (existing !== undefined) {
+      this.response.setHeader('vary', existing)
+      delete this.#headers['vary']
+    }
+
     vary(this.response, field)
     return this
   }
