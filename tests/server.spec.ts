@@ -75,6 +75,26 @@ test.group('Server', () => {
     await supertest(httpServer).get('/').expect(200)
   }).waitForDone()
 
+  test('add query string to every request of a redirect route', async () => {
+    const app = new AppFactory().create(BASE_URL, () => {})
+    const server = new ServerFactory().merge({ app }).create()
+    const httpServer = createServer(server.handle.bind(server))
+    await app.init()
+
+    server.use([])
+    server
+      .getRouter()
+      .get('/posts', () => 'posts')
+      .as('posts.index')
+    const briskRoute = server.getRouter().on('/articles')
+    // @ts-expect-error "Because RoutesList is empty"
+    briskRoute.redirect('posts.index', [], { qs: { page: 1 } })
+    await server.boot()
+
+    await supertest(httpServer).get('/articles').expect('location', '/posts?page=1')
+    await supertest(httpServer).get('/articles').expect('location', '/posts?page=1')
+  })
+
   test('pass config to node http server', ({ assert }) => {
     const keepAliveTimeout = 61000
     const app = new AppFactory().create(BASE_URL, () => {})

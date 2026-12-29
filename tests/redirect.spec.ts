@@ -322,6 +322,23 @@ test.group('Redirect', () => {
     assert.equal(header.location, '/posts/1')
   })
 
+  test('do not mutate the options when redirecting to a route', ({ assert }) => {
+    const route = new RouterFactory().merge({ app, encryption }).create()
+    route.get('posts', 'PostsController.index').as('posts.index')
+    route.commit()
+
+    const options = { qs: { page: 1 } }
+
+    for (let i = 0; i < 2; i++) {
+      const response = new HttpResponseFactory().merge({ encryption, router: route }).create()
+      // @ts-expect-error "Because RoutesList is empty"
+      response.redirect().toRoute('posts.index', [], options)
+      assert.equal(response.getHeader('location'), '/posts?page=1')
+    }
+
+    assert.deepEqual(options, { qs: { page: 1 } })
+  })
+
   test('append query string to a url that already has one', ({ assert }) => {
     const response = new HttpResponseFactory().merge({ encryption, router }).create()
     response.redirect().withQs({ success: 1 }).toPath('/users?page=2')
