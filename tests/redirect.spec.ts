@@ -15,6 +15,7 @@ import { EncryptionFactory } from '@boringnode/encryption/factories'
 import { RouterFactory } from '../factories/router.ts'
 import { httpServer } from '../factories/http_server.ts'
 import { HttpResponseFactory } from '../factories/response.ts'
+import { HttpContextFactory } from '../factories/http_context.ts'
 
 const BASE_URL = new URL('./app/', import.meta.url)
 
@@ -478,6 +479,15 @@ test.group('Redirect', () => {
 
     const { header } = await supertest(url).get('/').redirects(1)
     assert.equal(header.location, '/foo?username=romain&age=28')
+  })
+
+  test('redirect back to the fallback when referrer is malformed', ({ assert }) => {
+    const ctx = new HttpContextFactory().create()
+    ctx.request.request.headers.host = 'localhost'
+    ctx.request.request.headers.referer = 'http://localhost/caf%E9'
+
+    ctx.response.redirect().back('/home')
+    assert.equal(ctx.response.getHeader('location'), '/home')
   })
 
   test('merge query string with current url qs values', async ({ assert }) => {
