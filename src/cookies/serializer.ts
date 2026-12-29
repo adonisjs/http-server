@@ -62,19 +62,13 @@ export class CookieSerializer {
       }
     >
   ): string | null {
-    const stringify = options?.stringify ?? options?.encode
-    const packedValue = this.#client.encode(key, value, stringify)
+    const { encode, stringify, ...cookieOptions } = options ?? {}
+    const packedValue = this.#client.encode(key, value, stringify ?? encode)
+
     if (packedValue === null || packedValue === undefined) {
       return null
     }
 
-    /**
-     * "encode" and "stringify" are flags for this method. Do not pass them on, since
-     * cookie-es reads "encode" as the function that encodes the cookie value.
-     */
-    const cookieOptions = { ...options }
-    delete cookieOptions.encode
-    delete cookieOptions.stringify
     return serializeCookie(key, packedValue, cookieOptions)
   }
 
