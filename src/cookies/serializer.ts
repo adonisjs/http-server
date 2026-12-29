@@ -62,13 +62,14 @@ export class CookieSerializer {
       }
     >
   ): string | null {
-    const stringify = options?.stringify ?? options?.encode
-    const packedValue = this.#client.encode(key, value, stringify)
+    const { encode, stringify, ...cookieOptions } = options ?? {}
+    const packedValue = this.#client.encode(key, value, stringify ?? encode)
+
     if (packedValue === null || packedValue === undefined) {
       return null
     }
 
-    return serializeCookie(key, packedValue, options)
+    return serializeCookie(key, packedValue, cookieOptions)
   }
 
   /**

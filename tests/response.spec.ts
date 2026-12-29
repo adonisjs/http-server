@@ -1230,6 +1230,24 @@ test.group('Response', (group) => {
     ])
   })
 
+  test('set plain cookie with encode: true', async ({ assert }) => {
+    const { url } = await httpServer.create((req, res) => {
+      const response = new HttpResponseFactory().merge({ req, res, encryption, router }).create()
+      try {
+        response.plainCookie('name', 'virk', { encode: true }).send('done')
+      } catch (error) {
+        res.statusCode = 500
+        res.end((error as Error).message)
+        return
+      }
+      response.finish()
+    })
+
+    const response = await supertest(url).get('/').expect(200)
+    const [value] = response.get('Set-Cookie')![0].split(';')
+    assert.equal(new CookieParser(value, encryption).decode('name'), 'virk')
+  })
+
   test('set encrypted cookie', async ({ assert }) => {
     const { url } = await httpServer.create((req, res) => {
       const response = new HttpResponseFactory().merge({ req, res, encryption, router }).create()
