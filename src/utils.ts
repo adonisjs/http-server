@@ -10,6 +10,7 @@
 import Cache from 'tmp-cache'
 import { InvalidArgumentsException } from '@poppinss/utils/exception'
 
+import { type Qs } from './qs.ts'
 import { type Route } from './router/route.ts'
 import { RouteGroup } from './router/group.ts'
 import { BriskRoute } from './router/brisk.ts'
@@ -282,4 +283,206 @@ export function safeDecodeURI(path: string, useSemicolonDelimiter: boolean) {
 
   const decodedPath = shouldDecode ? decodeURI(path.replaceAll('%25', '%2525')) : path
   return { pathname: decodedPath, query: querystring, shouldDecodeParam }
+}
+
+type GroupedParameter = {
+  raw: string
+  anonymousIndex?: number
+}
+
+/**
+ * Finds the key/value `=` separator for a raw query parameter, matching
+ * `@poppinss/qs`'s unconditional `]=` rule.
+ */
+function findParameterSeparator(parameter: string): number {
+  if (parameter.includes(']') || parameter.includes('%')) {
+    const bracketEquals = /(?:\]|%5D)=/i.exec(parameter)
+    if (bracketEquals) {
+      return bracketEquals.index + bracketEquals[0].length - 1
+    }
+  }
+
+  return parameter.indexOf('=')
+}
+
+function hasMalformedPercentEncoding(name: string): boolean {
+  if (!name.includes('%')) {
+    return false
+  }
+
+  try {
+    decodeURIComponent(name.replaceAll('+', ' '))
+    return false
+  } catch {
+    return true
+  }
+}
+
+function collectLeafIndices(value: unknown, indices: number[]) {
+  const stack: unknown[] = [value]
+
+  while (stack.length > 0) {
+    const current = stack.pop()
+    if (typeof current === 'string') {
+      const index = Number(current)
+      if (Number.isInteger(index)) {
+        indices.push(index)
+      }
+      continue
+    }
+
+    if (current && typeof current === 'object') {
+      for (const child of Object.values(current)) {
+        stack.push(child)
+      }
+    }
+  }
+}
+
+function hasAnonymousEntry(entries: GroupedParameter[] | undefined): boolean {
+  return entries !== undefined && entries.some((entry) => entry.anonymousIndex !== undefined)
+}
+
+/**
+ * Groups raw query parameters by their parsed root key using a single
+ * `qsParser.parse()` call with integer placeholder values. Only names are
+ * parsed: parsing and stringifying values can expand comma separated input
+ * by repeating a long parameter name for every element.
+ */
+function groupQueryString(query: string, qsParser: Qs): Map<string, GroupedParameter[]> {
+  const parameters = new Map<string, GroupedParameter[]>()
+  if (!query) {
+    return parameters
+  }
+
+  const rawParameters: { raw: string; isAnonymous: boolean }[] = []
+  const indexedParts: string[] = []
+
+  for (const part of query.split('&')) {
+    if (!part) {
+      indexedParts.push('')
+      continue
+    }
+
+    const separator = findParameterSeparator(part)
+    const rawName = separator === -1 ? part : part.slice(0, separator)
+    const normalizedName = rawName.replace(/%5B/gi, '[').replace(/%5D/gi, ']')
+
+    /**
+     * When a parameter name contains invalid percent-encoding, escape its
+     * literal `%` signs so subsequent `encodeUrl()` calls cannot repair only
+     * the broken `%` and make another prefix decode as a different root key.
+     */
+    const safePart = hasMalformedPercentEncoding(normalizedName)
+      ? `${normalizedName.replaceAll('%', '%25')}${separator === -1 ? '' : part.slice(separator)}`
+      : part
+
+    // A raw hash in a request URL must not turn subsequent parameters into a fragment.
+    const escaped = safePart.includes('#') ? safePart.replaceAll('#', '%23') : safePart
+    const index = rawParameters.length
+    rawParameters.push({
+      raw: escaped,
+      isAnonymous: normalizedName.startsWith('[]'),
+    })
+    indexedParts.push(`${rawName}=${index}`)
+  }
+
+  if (rawParameters.length === 0) {
+    return parameters
+  }
+
+  const parsed = qsParser.parse(indexedParts.join('&'))
+  const groups: { key: string; indices: number[] }[] = []
+
+  for (const [key, value] of Object.entries(parsed)) {
+    const indices: number[] = []
+    collectLeafIndices(value, indices)
+    if (indices.length === 0) {
+      continue
+    }
+
+    indices.sort((a, b) => a - b)
+    groups.push({ key, indices })
+  }
+
+  groups.sort((a, b) => a.indices[0] - b.indices[0])
+
+  for (const { key, indices } of groups) {
+    parameters.set(
+      key,
+      indices.map((index) => {
+        const entry = rawParameters[index]
+        return entry.isAnonymous
+          ? { raw: entry.raw, anonymousIndex: Number(key) }
+          : { raw: entry.raw }
+      })
+    )
+  }
+
+  return parameters
+}
+
+/**
+ * Merges raw and custom query string parameters into a URI while keeping
+ * its fragment at the end and preserving untouched raw parameter values.
+ */
+export function mergeQueryStrings(
+  uri: string,
+  qsParser: Qs,
+  rawQuery: string,
+  customQuery?: Record<string, any>
+): string {
+  const customEntries = customQuery ? Object.entries(customQuery) : []
+  if (!rawQuery && customEntries.length === 0) {
+    return uri
+  }
+
+  const fragmentIndex = uri.indexOf('#')
+  const fragment = fragmentIndex === -1 ? '' : uri.slice(fragmentIndex)
+  const baseUri = fragmentIndex === -1 ? uri : uri.slice(0, fragmentIndex)
+  const queryIndex = baseUri.indexOf('?')
+  const pathname = queryIndex === -1 ? baseUri : baseUri.slice(0, queryIndex)
+  const query = queryIndex === -1 ? '' : baseUri.slice(queryIndex + 1)
+
+  const parameters = groupQueryString(query, qsParser)
+  let materializeAnonymous = false
+
+  for (const [key, values] of groupQueryString(rawQuery, qsParser)) {
+    if (
+      hasAnonymousEntry(parameters.get(key)) ||
+      (parameters.has(key) && hasAnonymousEntry(values))
+    ) {
+      materializeAnonymous = true
+    }
+    parameters.set(key, values)
+  }
+
+  for (const [key, value] of customEntries) {
+    if (hasAnonymousEntry(parameters.get(key))) {
+      materializeAnonymous = true
+    }
+
+    const serialized = qsParser.stringify({ [key]: value })
+    if (serialized) {
+      parameters.set(key, [
+        { raw: serialized.includes('#') ? serialized.replaceAll('#', '%23') : serialized },
+      ])
+    } else {
+      parameters.delete(key)
+    }
+  }
+
+  const mergedParts: string[] = []
+  for (const values of parameters.values()) {
+    for (const entry of values) {
+      mergedParts.push(
+        materializeAnonymous && entry.anonymousIndex !== undefined
+          ? entry.raw.replace(/^(?:\[|%5B)(?:\]|%5D)/i, String(entry.anonymousIndex))
+          : entry.raw
+      )
+    }
+  }
+
+  const mergedQuery = mergedParts.join('&')
+  return `${pathname}${mergedQuery ? `?${mergedQuery}` : ''}${fragment}`
 }

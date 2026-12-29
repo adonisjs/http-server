@@ -15,7 +15,7 @@ import { type Encryption } from '@boringnode/encryption'
 import { parseBindingReference } from '@adonisjs/fold'
 
 import { type Qs } from './qs.ts'
-import { safeDecodeURI } from './utils.ts'
+import { mergeQueryStrings } from './utils.ts'
 import type { HttpRequest } from './request.ts'
 import { createURL } from './client/helpers.ts'
 import { type CookieOptions } from './types/response.ts'
@@ -323,17 +323,5 @@ export async function routeInfo(route: RouteJSON): Promise<RouteHandlerInfo> {
  * ```
  */
 export function appendQueryString(uri: string, queryString: Record<string, any>, qsParser: Qs) {
-  /**
-   * "safeDecodeURI" reads the text after a "#" as the query string.
-   * So remove the fragment first, and add it again at the end.
-   */
-  const fragmentIndex = uri.indexOf('#')
-  const fragment = fragmentIndex === -1 ? '' : uri.slice(fragmentIndex)
-  const { query, pathname } = safeDecodeURI(
-    fragmentIndex === -1 ? uri : uri.slice(0, fragmentIndex),
-    false
-  )
-
-  const mergedQueryString = qsParser.stringify(Object.assign(qsParser.parse(query), queryString))
-  return `${mergedQueryString ? `${pathname}?${mergedQueryString}` : pathname}${fragment}`
+  return mergeQueryStrings(uri, qsParser, '', queryString)
 }
