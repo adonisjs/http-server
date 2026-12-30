@@ -24,6 +24,7 @@ import { type ServerResponse, type IncomingMessage, type OutgoingHttpHeaders } f
 
 import type { Qs } from './qs.ts'
 import { mime } from './helpers.ts'
+import { validateHeader, writeFallbackInternalServerError } from './utils.ts'
 import { Redirect } from './redirect.ts'
 import type { Router } from './router/main.ts'
 import { E_HTTP_REQUEST_ABORTED } from './errors.ts'
@@ -228,6 +229,38 @@ export class HttpResponse extends Macroable {
   }
 
   /**
+   * Validates all buffered headers using Node.js HTTP header validation
+   */
+  #validateHeaders() {
+    for (const key in this.#headers) {
+      const value = this.#headers[key]
+      if (value !== undefined) {
+        validateHeader(key, value)
+      }
+    }
+  }
+
+  /**
+   * Destroys or cancels a pending response stream when finalization fails before piping
+   */
+  #destroyPendingStream() {
+    const stream = this.lazyBody.stream?.[0]
+    this.lazyBody.stream = undefined
+    if (!stream) {
+      return
+    }
+
+    if (stream instanceof ReadableStream) {
+      void stream.cancel().catch(() => {})
+    } else {
+      if (stream.listenerCount('error') === 0) {
+        stream.on('error', () => {})
+      }
+      destroy(stream)
+    }
+  }
+
+  /**
    * Ends the response by flushing headers and writing body
    *
    * @param body - Optional response body
@@ -239,6 +272,18 @@ export class HttpResponse extends Macroable {
     // avoid ArgumentsAdaptorTrampoline from V8 (inspired by fastify)
     const res = this.response as any
     res.end(body, null, null)
+  }
+
+  /**
+   * Ends the response from async stream/download error paths, falling back to
+   * a minimal 500 if writing headers or body fails.
+   */
+  #endResponseSafely(body?: any, statusCode?: number) {
+    try {
+      this.#endResponse(body, statusCode)
+    } catch {
+      writeFallbackInternalServerError(this.response)
+    }
   }
 
   /**
@@ -431,9 +476,9 @@ export class HttpResponse extends Macroable {
 
         if (!this.headersSent) {
           if (typeof errorCallback === 'function') {
-            this.#endResponse(...errorCallback(error))
+            this.#endResponseSafely(...errorCallback(error))
           } else {
-            this.#endResponse(
+            this.#endResponseSafely(
               error.code === 'ENOENT' ? 'File not found' : 'Cannot process file',
               error.code === 'ENOENT' ? ResponseStatus.NotFound : ResponseStatus.InternalServerError
             )
@@ -450,7 +495,7 @@ export class HttpResponse extends Macroable {
        */
       readable.on('end', () => {
         if (!this.headersSent) {
-          this.#endResponse()
+          this.#endResponseSafely()
         }
         resolve()
       })
@@ -466,7 +511,15 @@ export class HttpResponse extends Macroable {
       /*
        * Pipe stream
        */
-      this.relayHeaders()
+      try {
+        this.relayHeaders()
+      } catch {
+        finished = true
+        destroy(readable)
+        writeFallbackInternalServerError(this.response)
+        resolve()
+        return
+      }
       readable.pipe(this.response)
     })
   }
@@ -546,15 +599,15 @@ export class HttpResponse extends Macroable {
       /*
        * Finally stream the file
        */
-      return this.streamBody(createReadStream(filePath), errorCallback)
+      return await this.streamBody(createReadStream(filePath), errorCallback)
     } catch (error: any) {
       this.type('text')
       this.removeHeader('Etag')
 
       if (typeof errorCallback === 'function') {
-        this.#endResponse(...errorCallback(error))
+        this.#endResponseSafely(...errorCallback(error))
       } else {
-        this.#endResponse(
+        this.#endResponseSafely(
           error.code === 'ENOENT' ? 'File not found' : 'Cannot process file',
           error.code === 'ENOENT' ? ResponseStatus.NotFound : ResponseStatus.InternalServerError
         )
@@ -595,6 +648,7 @@ export class HttpResponse extends Macroable {
    * @returns The Response instance for chaining
    */
   writeHead(statusCode?: number): this {
+    this.#validateHeaders()
     this.response.writeHead(statusCode || this.response.statusCode, this.#headers)
     return this
   }
@@ -1229,6 +1283,18 @@ export class HttpResponse extends Macroable {
      * ----------------------------------------
      */
     this.setRequestId()
+
+    /**
+     * Validate buffered headers before dispatching to body serialization,
+     * streaming, or file downloads so invalid headers fail synchronously
+     * before Node's ServerResponse state is mutated or async streams start.
+     */
+    try {
+      this.#validateHeaders()
+    } catch (error) {
+      this.#destroyPendingStream()
+      throw error
+    }
 
     /**
      * Handle text based response

@@ -8,6 +8,7 @@
  */
 
 import Cache from 'tmp-cache'
+import { type ServerResponse, validateHeaderName, validateHeaderValue } from 'node:http'
 import { InvalidArgumentsException } from '@poppinss/utils/exception'
 
 import { type Qs } from './qs.ts'
@@ -485,4 +486,46 @@ export function mergeQueryStrings(
 
   const mergedQuery = mergedParts.join('&')
   return `${pathname}${mergedQuery ? `?${mergedQuery}` : ''}${fragment}`
+}
+
+/**
+ * Validates an HTTP header name and value(s) using Node.js HTTP header rules
+ */
+export function validateHeader(key: string, value: number | string | string[]) {
+  validateHeaderName(key)
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      validateHeaderValue(key, item)
+    }
+  } else {
+    validateHeaderValue(key, String(value))
+  }
+}
+
+/**
+ * Writes a minimal 500 fallback directly to the underlying Node.js ServerResponse
+ * without leaking stale framing headers or throwing out of finalization callbacks.
+ */
+export function writeFallbackInternalServerError(res: ServerResponse) {
+  if (!res.headersSent && !res.writableFinished) {
+    try {
+      for (const name of res.getHeaderNames()) {
+        res.removeHeader(name)
+      }
+      /**
+       * Explicitly clear content-length because a failed writeHead() call
+       * can leave an internal length set even when it is absent from getHeaderNames().
+       */
+      res.removeHeader('content-length')
+      res.writeHead(500, 'Internal Server Error', {
+        'content-type': 'text/plain; charset=utf-8',
+        'connection': 'close',
+      })
+      res.end('Internal server error')
+    } catch {
+      res.destroy()
+    }
+  } else if (!res.writableEnded) {
+    res.destroy()
+  }
 }

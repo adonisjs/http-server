@@ -247,6 +247,31 @@ test.group('Response', (group) => {
     assert.notProperty(header, 'x-empty')
   })
 
+  test('validate buffered headers before writing or starting streams', async ({ assert }) => {
+    const response1 = new HttpResponseFactory().merge({ encryption, router }).create()
+    response1.header('bad header', '')
+    assert.throws(() => response1.finish(), /valid HTTP token/)
+    assert.isUndefined(response1.response.statusMessage)
+
+    const response2 = new HttpResponseFactory().merge({ encryption, router }).create()
+    response2.header('content-disposition', 'attachment; filename="あ.txt"')
+    assert.throws(() => response2.writeHead(204), /Invalid character in header content/)
+    assert.isUndefined(response2.response.statusMessage)
+
+    const response3 = new HttpResponseFactory().merge({ encryption, router }).create()
+    const stream = Readable.from(['hello'])
+    response3.header('x-test', ['ok'])
+    const values = response3.getHeader('x-test')
+    if (Array.isArray(values)) {
+      values.push('bad\nvalue')
+    }
+    response3.stream(stream)
+    assert.throws(() => response3.finish(), /Invalid character in header content/)
+    assert.isTrue(stream.destroyed)
+    assert.isFalse(response3.hasStream)
+    assert.isUndefined(response3.outgoingStream)
+  })
+
   test('set HTTP status', async () => {
     const { url } = await httpServer.create((req, res) => {
       const response = new HttpResponseFactory().merge({ req, res, encryption, router }).create()
