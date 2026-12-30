@@ -707,9 +707,7 @@ export class HttpResponse extends Macroable {
     key = key.toLowerCase()
 
     this.response.removeHeader(key)
-    if (this.#headers[key]) {
-      delete this.#headers[key.toLowerCase()]
-    }
+    delete this.#headers[key]
 
     return this
   }

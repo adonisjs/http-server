@@ -227,17 +227,24 @@ test.group('Response', (group) => {
   })
 
   test('remove existing response header', async ({ assert }) => {
+    let headersBeforeRelay: Record<string, any> = {}
+
     const { url } = await httpServer.create((req, res) => {
       const response = new HttpResponseFactory().merge({ req, res, encryption, router }).create()
 
       response.header('content-type', 'application/json')
+      response.header('x-empty', '')
       response.removeHeader('content-type')
+      response.removeHeader('x-empty')
+      headersBeforeRelay = response.getHeaders()
       response.relayHeaders()
       res.end()
     })
 
     const { header } = await supertest(url).get('/')
+    assert.notProperty(headersBeforeRelay, 'x-empty')
     assert.notProperty(header, 'content-type')
+    assert.notProperty(header, 'x-empty')
   })
 
   test('set HTTP status', async () => {
