@@ -228,6 +228,37 @@ test.group('URLBuilder', () => {
     assert.isTrue(request.hasValidSignature())
   })
 
+  test('reject empty required route parameters before building or signing a URL', ({ assert }) => {
+    const router = new RouterFactory().create()
+    const encryption = new EncryptionFactory().create()
+    const { urlFor, signedUrlFor } = new URLBuilderFactory<{
+      ALL: {
+        'users.show': {
+          params: { id: string }
+          paramsTuple: [string]
+        }
+      }
+    }>()
+      .merge({ router, encryption })
+      .create()
+
+    router.route('/users', ['GET'], () => {}).as('users.index')
+    router.route('/users/:id', ['GET'], () => {}).as('users.show')
+    router.commit()
+
+    const missingId = /Missing value for the "id" param/
+    assert.throws(() => urlFor('users.show', { id: '' }), missingId)
+    assert.throws(() => urlFor('users.show', ['']), missingId)
+    assert.throws(() => signedUrlFor('users.show', { id: '' }), missingId)
+    assert.throws(() => signedUrlFor('users.show', ['']), missingId)
+
+    assert.equal(urlFor('users.show', { id: '1' }), '/users/1')
+    const request = new HttpRequestFactory()
+      .merge({ encryption, url: signedUrlFor('users.show', { id: '1' }) })
+      .create()
+    assert.isTrue(request.hasValidSignature())
+  })
+
   test('create and verify signed routes for specific methods', ({ assert }) => {
     const router = new RouterFactory().create()
     const encryption = new EncryptionFactory().create()

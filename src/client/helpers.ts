@@ -143,7 +143,7 @@ export function createURL(
     /**
      * Required param
      */
-    if (token.type === 1 && !isDefined) {
+    if (token.type === 1 && (!isDefined || value === '')) {
       throw new Error(
         `Cannot make URL for "${pattern}". Missing value for the "${paramName}" param`
       )
