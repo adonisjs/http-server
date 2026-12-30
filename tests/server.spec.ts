@@ -10,13 +10,16 @@
 import 'reflect-metadata'
 import supertest from 'supertest'
 import { Socket } from 'node:net'
+import { createReadStream } from 'node:fs'
+import { Readable } from 'node:stream'
+import { fileURLToPath } from 'node:url'
 import { test } from '@japa/runner'
 import { Emitter } from '@adonisjs/events'
 import { Exception } from '@poppinss/utils/exception'
 import { LoggerFactory } from '@adonisjs/logger/factories'
 import type { NextFn } from '@poppinss/middleware/types'
 import { AppFactory } from '@adonisjs/application/factories'
-import { createServer, IncomingMessage, ServerResponse } from 'node:http'
+import { Agent, createServer, get as httpGet, IncomingMessage, ServerResponse } from 'node:http'
 import {
   httpRequest,
   httpMiddleware,
@@ -1290,7 +1293,12 @@ test.group('Server | error handler', () => {
     await app.init()
 
     server.use([])
-    server.getRouter().get('/', async () => {
+    server.getRouter().get('/', async ({ response }) => {
+      response
+        .header('access-control-allow-origin', '*')
+        .header('x-frame-options', 'DENY')
+        .plainCookie('session', 'abc')
+
       return {
         toJSON() {
           throw new Error('blowup')
@@ -1300,8 +1308,348 @@ test.group('Server | error handler', () => {
 
     await server.boot()
 
-    const { text } = await supertest(httpServer).get('/').expect(500)
+    const { text, headers } = await supertest(httpServer).get('/').expect(500)
     assert.equal(text, 'blowup')
+    assert.equal(headers['access-control-allow-origin'], '*')
+    assert.equal(headers['x-frame-options'], 'DENY')
+    assert.isArray(headers['set-cookie'])
+  })
+
+  test('recover from invalid response headers', async ({ assert }, value) => {
+    const app = new AppFactory().create(BASE_URL, () => {})
+    const server = new ServerFactory().merge({ app }).create()
+    const rejections: unknown[] = []
+    const httpServer = createServer((req, res) => {
+      Promise.resolve(server.handle(req, res)).catch((error) => {
+        rejections.push(error)
+        res.destroy()
+      })
+    })
+    await app.init()
+
+    server.use([])
+    server.getRouter().get('/download', ({ request, response }) => {
+      return response
+        .header('content-disposition', `attachment; filename="${request.input('name')}"`)
+        .send('ok')
+    })
+    server.getRouter().get('/download-file', ({ request, response }) => {
+      response.header('content-disposition', `attachment; filename="${request.input('name')}"`)
+      return response.download(fileURLToPath(import.meta.url))
+    })
+    server.getRouter().get('/stream', ({ request, response }) => {
+      response.header('content-disposition', `attachment; filename="${request.input('name')}"`)
+      return response.stream(Readable.from(['ok']))
+    })
+    server.getRouter().get('/no-content', ({ request, response }) => {
+      return response
+        .status(204)
+        .header('content-disposition', `attachment; filename="${request.input('name')}"`)
+        .send(null)
+    })
+    server.getRouter().get('/not-modified', ({ request, response }) => {
+      return response
+        .status(304)
+        .header('content-disposition', `attachment; filename="${request.input('name')}"`)
+        .send(null)
+    })
+    server.getRouter().get('/bad-name', ({ response }) => {
+      return response.header('bad header', '').send('ok')
+    })
+    server.getRouter().get('/mutated-stream', ({ request, response }) => {
+      response.header('x-test', ['ok'])
+      const values = response.getHeader('x-test')
+      if (Array.isArray(values)) {
+        values.push(request.input('name'))
+      }
+      return response.stream(Readable.from(['ok']))
+    })
+    server.getRouter().get('/mutated-204', ({ request, response }) => {
+      response.status(204).header('x-test', ['ok'])
+      const values = response.getHeader('x-test')
+      if (Array.isArray(values)) {
+        values.push(request.input('name'))
+      }
+      return response.send(null)
+    })
+    server.getRouter().get('/preserve-cors', ({ request, response }) => {
+      return response
+        .header('access-control-allow-origin', '*')
+        .header('content-disposition', `attachment; filename="${request.input('name')}"`)
+        .send('ok')
+    })
+    server.getRouter().get('/stream-missing-file', ({ request, response }) => {
+      response.header('content-disposition', `attachment; filename="${request.input('name')}"`)
+      return response.stream(createReadStream('/tmp/nonexistent-adonis-http-server-file-xyz'))
+    })
+    server.getRouter().get('/stream-destroy-error', ({ request, response }) => {
+      response.header('content-disposition', `attachment; filename="${request.input('name')}"`)
+      const failingDestroyStream = new Readable({
+        read() {},
+        destroy(_err, callback) {
+          callback(new Error('destroy failed'))
+        },
+      })
+      return response.stream(failingDestroyStream)
+    })
+    server.getRouter().get('/chunked-stream', ({ request, response }) => {
+      response
+        .header('transfer-encoding', 'chunked')
+        .header('content-disposition', `attachment; filename="${request.input('name')}"`)
+      return response.stream(Readable.from(['ok']))
+    })
+    server.getRouter().get('/mixed-cookies', ({ request, response }) => {
+      return response
+        .append('set-cookie', 'session=valid')
+        .append('set-cookie', `bad=${request.input('name')}`)
+        .send('ok')
+    })
+    server.getRouter().get('/gzip-and-html', ({ request, response }) => {
+      return response
+        .header('content-encoding', 'gzip')
+        .header('content-type', 'text/html; charset=utf-8')
+        .header('content-disposition', `attachment; filename="${request.input('name')}"`)
+        .send('ok')
+    })
+    server.getRouter().get('/health', () => 'ok')
+    await server.boot()
+
+    for (const path of [
+      '/download',
+      '/download-file',
+      '/stream',
+      '/stream-missing-file',
+      '/stream-destroy-error',
+      '/chunked-stream',
+      '/no-content',
+      '/not-modified',
+      '/mutated-stream',
+      '/mutated-204',
+    ]) {
+      const response = await supertest(httpServer)
+        .get(path)
+        .query({ name: value })
+        .timeout(1000)
+        .expect(500)
+
+      assert.equal((response as any).res.statusMessage, 'Internal Server Error')
+      assert.isNotEmpty(response.text)
+    }
+
+    const corsResponse = await supertest(httpServer)
+      .get('/preserve-cors')
+      .query({ name: value })
+      .timeout(1000)
+      .expect(500)
+    assert.equal(corsResponse.headers['access-control-allow-origin'], '*')
+
+    const cookiesResponse = await supertest(httpServer)
+      .get('/mixed-cookies')
+      .query({ name: value })
+      .timeout(1000)
+      .expect(500)
+    assert.deepEqual(cookiesResponse.headers['set-cookie'], ['session=valid'])
+
+    const representationResponse = await supertest(httpServer)
+      .get('/gzip-and-html')
+      .query({ name: value })
+      .timeout(1000)
+      .expect(500)
+    assert.isUndefined(representationResponse.headers['content-encoding'])
+    assert.equal(representationResponse.headers['content-type'], 'text/plain; charset=utf-8')
+    assert.isNotEmpty(representationResponse.text)
+
+    const badNameResponse = await supertest(httpServer).get('/bad-name').timeout(1000).expect(500)
+    assert.equal((badNameResponse as any).res.statusMessage, 'Internal Server Error')
+
+    const { text } = await supertest(httpServer).get('/health').expect(200)
+    assert.equal(text, 'ok')
+    assert.deepEqual(rejections, [])
+  }).with(['\n', '\r', '\u0000', '\u0001', '\u007f', 'あ.txt'])
+
+  test('recover when fallback serialization fails due to invalid request id or conflicting headers', async ({
+    assert,
+  }) => {
+    const app = new AppFactory().create(BASE_URL, () => {})
+    const server = new ServerFactory()
+      .merge({
+        app,
+        config: {
+          generateRequestId: true,
+          createRequestId: () => 'bad\nrequest-id',
+        },
+      })
+      .create()
+    const rejections: unknown[] = []
+    const httpServer = createServer((req, res) => {
+      Promise.resolve(server.handle(req, res)).catch((error) => {
+        rejections.push(error)
+        res.destroy()
+      })
+    })
+    await app.init()
+
+    server.use([])
+    server.getRouter().get('/', () => 'ok')
+    server.getRouter().get('/strict-cl', ({ response }) => {
+      response.response.strictContentLength = true
+      response.header('content-length', '99')
+      response.relayHeaders()
+      return 'ok'
+    })
+    await server.boot()
+
+    for (const path of ['/', '/strict-cl']) {
+      const response = await supertest(httpServer).get(path).timeout(1000).expect(500)
+      assert.equal((response as any).res.statusMessage, 'Internal Server Error')
+      assert.equal(response.text, 'Internal server error')
+    }
+
+    const app2 = new AppFactory().create(BASE_URL, () => {})
+    const server2 = new ServerFactory().merge({ app: app2 }).create()
+    const httpServer2 = createServer((req, res) => {
+      Promise.resolve(server2.handle(req, res)).catch((error) => {
+        rejections.push(error)
+        res.destroy()
+      })
+    })
+    await app2.init()
+    server2.use([])
+    server2.getRouter().get('/trailer', ({ response }) => {
+      return response.header('trailer', 'x-checksum').send('ok')
+    })
+    server2.getRouter().get('/trailer-204', ({ response }) => {
+      return response.status(204).header('trailer', 'x-checksum').send(null)
+    })
+    server2.getRouter().get('/trailer-304', ({ response }) => {
+      return response.status(304).header('trailer', 'x-checksum').send(null)
+    })
+    server2.getRouter().get('/stream-err-cb', ({ response }) => {
+      const failingStream = new Readable({
+        read() {
+          this.destroy(new Error('stream boom'))
+        },
+      })
+      return response.stream(failingStream, () => {
+        response.header('x-err', 'bad\nvalue')
+        return ['failed', 500]
+      })
+    })
+    server2.getRouter().get('/download-err-cb', ({ response }) => {
+      return response.download('/tmp/nonexistent-adonis-http-server-file-xyz', false, () => {
+        response.header('x-err', 'bad\nvalue')
+        return ['failed', 500]
+      })
+    })
+    await server2.boot()
+
+    const trailerResponse = await supertest(httpServer2).get('/trailer').timeout(1000).expect(500)
+    assert.equal((trailerResponse as any).res.statusMessage, 'Internal Server Error')
+    assert.equal(trailerResponse.text, 'Internal server error')
+
+    for (const path of ['/stream-err-cb', '/download-err-cb']) {
+      const res = await supertest(httpServer2).get(path).timeout(1000).expect(500)
+      assert.equal((res as any).res.statusMessage, 'Internal Server Error')
+      assert.equal(res.text, 'Internal server error')
+    }
+
+    await new Promise<void>((resolve) => httpServer2.listen(0, '127.0.0.1', resolve))
+    const port = (httpServer2.address() as any).port
+    const keepAliveAgent = new Agent({ keepAlive: true })
+
+    try {
+      for (const path of ['/trailer-204', '/trailer-304']) {
+        const res = await new Promise<{
+          statusCode?: number
+          statusMessage?: string
+          connection?: string
+        }>((resolve, reject) => {
+          const req = httpGet({ host: '127.0.0.1', port, path, agent: keepAliveAgent }, (r) => {
+            r.resume()
+            r.on('end', () =>
+              resolve({
+                statusCode: r.statusCode,
+                statusMessage: r.statusMessage,
+                connection: r.headers.connection,
+              })
+            )
+          })
+          req.setTimeout(1000, () => {
+            req.destroy(new Error(`Timeout on ${path}`))
+          })
+          req.on('error', reject)
+        })
+
+        assert.equal(res.statusCode, 500)
+        assert.equal(res.statusMessage, 'Internal Server Error')
+        assert.equal(res.connection, 'close')
+      }
+    } finally {
+      keepAliveAgent.destroy()
+      await new Promise<void>((resolve) => httpServer2.close(() => resolve()))
+    }
+
+    assert.deepEqual(rejections, [])
+  })
+
+  test('do not reject, hang, or truncate when response fails after headers are already sent', async ({
+    assert,
+  }) => {
+    const app = new AppFactory().create(BASE_URL, () => {})
+    const server = new ServerFactory().merge({ app }).create()
+    const rejections: unknown[] = []
+    const httpServer = createServer((req, res) => {
+      Promise.resolve(server.handle(req, res)).catch((error) => {
+        rejections.push(error)
+        res.destroy()
+      })
+    })
+    await app.init()
+
+    const largeBody = 'a'.repeat(5 * 1024 * 1024)
+
+    server.use([])
+    server.getRouter().get('/ended', ({ response }) => {
+      return response.header('x-queued', '1').send({
+        toJSON() {
+          response.response.end('already-sent')
+          throw new Error('late failure')
+        },
+      })
+    })
+    server.getRouter().get('/large-ended', ({ response }) => {
+      return response.send({
+        toJSON() {
+          response.response.end(largeBody)
+          throw new Error('late failure')
+        },
+      })
+    })
+    server.getRouter().get('/partial', ({ response }) => {
+      return response.send({
+        toJSON() {
+          response.response.write('partial')
+          throw new Error('late failure')
+        },
+      })
+    })
+    await server.boot()
+
+    const { text } = await supertest(httpServer).get('/ended').timeout(1000).expect(200)
+    assert.equal(text, 'already-sent')
+
+    const largeResponse = await supertest(httpServer).get('/large-ended').timeout(3000).expect(200)
+    assert.equal(largeResponse.text.length, largeBody.length)
+
+    let partialError: any
+    try {
+      await supertest(httpServer).get('/partial').timeout(1000)
+    } catch (error) {
+      partialError = error
+    }
+    assert.isDefined(partialError)
+    assert.notEqual(partialError.code, 'ECONNABORTED')
+    assert.deepEqual(rejections, [])
   })
 
   test('report when error handler raises exception', async ({ assert }) => {
